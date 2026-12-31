@@ -318,7 +318,7 @@
           <input id="optDiff" type="range" min="1" max="11" step="1" value="5" aria-describedby="diffTxt">
           <div class="ticks" id="diffTicks" aria-hidden="true"></div>
           <p class="note" id="diffTxt"></p>
-          <p class="note"><b>Każde auto ma identyczną moc, opór i przyczepność</b> (wyjątek: poziom 11). Poziom zmienia tylko to, jak kierowca je wykorzystuje: zapas w zakręcie, punkt hamowania, linię, czytanie tunelu i ruchu.</p>
+          <p class="note"><b>Do poziomu 9 każde auto ma identyczną moc, opór i przyczepność</b> — na 10 i 11 auta AI są mocniejsze. Poziom zmienia to, jak kierowca je wykorzystuje: zapas w zakręcie, punkt hamowania, linię, czytanie tunelu i ruchu.</p>
         </div>
       </div>
 
@@ -398,7 +398,7 @@
 
   <section id="hud" class="hud" hidden>
     <div class="hud-tl">
-      <div class="pos"><span id="hPos">–</span><small>/10</small></div>
+      <div class="pos"><span id="hPos">–</span><small id="hPosN">/10</small></div>
       <div class="lapline"><em>OKR</em><span id="hLap">1</span><span style="color:var(--muted)">/<span id="hLaps">8</span></span></div>
       <div class="times">Ostatnie <b id="hLast">—</b><br>Najlepsze <b id="hBest">—</b></div>
       <div class="times" id="hNet" hidden></div>
@@ -474,7 +474,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js" async></script>
-<script src="sim.js?v=5"></script>
+<script src="sim.js?v=6"></script>
 <script>
 (() => {
   'use strict';
@@ -500,8 +500,8 @@
     'Zawodowiec — jazda blisko granicy przyczepności, pchanie zderzakiem na prostych.',
     'Czołówka — precyzyjny slingshot, blokowanie ataków, dobre czytanie brudnego powietrza.',
     'Mistrz — prawie cała dostępna przyczepność, błyskawiczna reakcja w trzech szerokościach.',
-    'Legenda — granica przyczepności co do metra, najlepsza linia, bezbłędny timing tunelu.',
-    'Ponad legendę — kierowcy jak na poziomie 10, a do tego silniki AI mają o 1% więcej mocy. Żeby wygrać, trzeba jechać bez błędu i mądrze korzystać z tunelu.',
+    'Legenda — jazda na granicy przyczepności, a do tego szybsze auta AI: +5% mocy, +4% przyczepności i zryw, gdy jesteś blisko czołówki. Praktycznie nie do wygrania.',
+    'Ponad legendę — kierowcy jak na poziomie 10, ale +10% mocy, +8% przyczepności i jeszcze mocniejszy zryw. Walka o honor, nie o zwycięstwo.',
   ];
   const DAMAGE = {
     full: { name: 'Pełny realizm', tag: 'strefy · silnik · opony', blurb: 'Uszkodzenia liczone osobno dla przodu, tyłu i boków. Zgnieciony przód psuje aerodynamikę i chłodnicę, uderzenia boczne rozstrajają zbieżność (auto ściąga), twarde kontakty przecinają opony, a przegrzany lub rozbity silnik kończy wyścig.' },
@@ -573,7 +573,7 @@
     seg($('#optUnits'), [['kmh', 'km/h'], ['mph', 'mph']], () => cfg.units, v => { cfg.units = v; });
     seg($('#optGfx'), [['auto', 'Auto'], ['high', 'Wysoka'], ['low', 'Niska']], () => cfg.gfx, v => { cfg.gfx = v; applyGfx(); });
     $('#optDiff').value = cfg.difficulty;
-    $('#diffVal').textContent = +cfg.difficulty === 11 ? '11 · AI +1% mocy' : `${cfg.difficulty} / 11`;
+    $('#diffVal').textContent = `${cfg.difficulty} / 11${+cfg.difficulty >= 10 ? ' · szybsze auta AI' : ''}`;
     $('#diffTxt').textContent = DIFF[cfg.difficulty - 1];
     $('#diffTicks').innerHTML = Array.from({ length: 11 }, (_, i) => `<span class="${i + 1 === +cfg.difficulty ? 'on' : ''}${i === 10 ? ' x' : ''}">${i + 1}</span>`).join('');
     const gsel = $('#optGrid');
@@ -2027,7 +2027,7 @@
     input.steer = 0; input.thr = 0; input.brk = 0;
     if (netOpt) netRaceStarted();
     $('#menu').hidden = true; $('#hud').hidden = false; $('#results').hidden = true; $('#pause').hidden = true;
-    $('#hLaps').textContent = opt.laps; $('#hUnit').textContent = cfg.units === 'mph' ? 'MPH' : 'KM/H';
+    $('#hLaps').textContent = opt.laps; $('#hPosN').textContent = `/${race.cars.length}`; $('#hUnit').textContent = cfg.units === 'mph' ? 'MPH' : 'KM/H';
     $('#hNet').hidden = net.mode !== 'guest';
     $('#feed').innerHTML = '';
     const humans = race.cars.filter(c => c.isPlayer).length;
@@ -2127,7 +2127,8 @@
         case 'pitin': if (state === 'race') { if (me) showBanner('Zjazd do boksu', 'yellow', 'Autopilot w alei — limiter prędkości', 2.4); else if (e.car.isPlayer) feed(`${who(e.car)} zjeżdża do boksu`); } break;
         case 'pitstop': if (me && state === 'race') feed(`Postój: ${e.t.toFixed(1)} s — opony${race.opt.damage !== 'none' ? ' i naprawa' : ''}`, 'good'); break;
         case 'pitout': if (state === 'race') feed(`${who(e.car)} — pit stop ${e.t.toFixed(1)} s`, me ? 'good' : ''); break;
-        case 'tirewarn': if (me && state === 'race') feed('Opony zużyte — pomyśl o boksie (B)', 'bad'); break;
+        case 'tirewarn': if (me && state === 'race') { if (e.v === 2) showBanner('Opony na wykończeniu', 'red', 'Zjedź do boksu (B) — powyżej 120% zużycia opona może pęknąć', 3.5); else feed('Opony zużyte — pomyśl o boksie (B)', 'bad'); } break;
+        case 'hot': if (me && state === 'race') showBanner('Silnik się przegrzewa', 'red', 'Rozbity przód zasłania chłodnicę — zjedź do boksu (B), inaczej silnik padnie', 3.5); break;
         case 'left': e.car.isPlayer = false; if (state === 'race') feed(`${e.car.name}: rozłączenie — auto przejmuje AI`, 'bad'); break;
       }
     }
@@ -2362,18 +2363,24 @@
   }
 
   // ─── wyniki ───
+  // wynik na mecie: czas zwycięzcy, strata w sekundach, a dla zdublowanych (szachownica kończy wyścig wszystkim) — w okrążeniach
+  function finRes(c, win) {
+    if (c === win) return fmtT(c.finishT - race.greenT);
+    const ld = win.laps.length - c.laps.length;
+    return ld >= 1 ? `+${ld} okr.` : `+${(c.finishT - win.finishT).toFixed(3)}`;
+  }
   function showResults() {
     state = 'results'; paused = false; $('#pause').hidden = true;
     const p = race.player, t = $('#resTable');
     const win = race.order[0];
-    const title = p.status === 'finished' ? (p.finishPos === 1 ? 'Zwycięstwo <span>P1</span>' : `Meta <span>P${p.finishPos}</span>`) : `Koniec wyścigu <span>DNF</span>`;
+    const title = p.status === 'finished' ? (p.finishPos === 1 ? 'Zwycięstwo <span>P1</span>' : `Meta <span>P${p.finishPos}</span>`) : `Koniec wyścigu <span>${p.status === 'racing' ? 'poza czasem' : 'DNF'}</span>`;
     $('#resTitle').innerHTML = title;
     $('#resSub').textContent = `${Sim.TRACKS[race.opt.track].name} · ${race.laps} okr. · AI ${race.opt.difficulty}/11 · opony: ${(TIRES[race.opt.tires] || '').toLowerCase()} · fizyka uszkodzeń: ${DAMAGE[race.opt.damage].name.toLowerCase()} · wygrywa ${who(win)}`;
     let html = '<thead><tr><th>Poz.</th><th>Nr</th><th>Kierowca</th><th class="r">Wynik</th><th class="r">Najl. okr.</th><th class="r">Okr.</th><th class="r">Pit</th></tr></thead><tbody>';
     const allBest = Math.min(...race.cars.map(c => c.bestLap));
     for (const c of race.order) {
       let res;
-      if (c.status === 'finished') res = c === win ? fmtT(c.finishT - race.greenT) : `+${(c.finishT - win.finishT).toFixed(3)}`;
+      if (c.status === 'finished') res = finRes(c, win);
       else if (c.status === 'dnf' || c.status === 'out') res = `DNF · ${c.dnfReason.toLowerCase()}`;
       else { const ld = race.lapsDown(c); res = ld >= 1 ? `+${ld} okr.` : 'w trasie'; }
       const me = c === race.player;
@@ -2509,7 +2516,7 @@
       center: new THREE.Vector3(sp.x, 0, sp.z) };
     // nakładka HTML
     const me = race.player, myI = top.indexOf(me);
-    const res = c => c.status === 'finished' ? (c === win ? fmtT(c.finishT - race.greenT) : win.status === 'finished' ? `+${(c.finishT - win.finishT).toFixed(3)} s` : 'meta')
+    const res = c => c.status === 'finished' ? (win.status === 'finished' ? finRes(c, win) : 'meta')
       : c.status === 'racing' ? (race.lapsDown(c) >= 1 ? `+${race.lapsDown(c)} okr.` : 'w trasie') : 'DNF';
     $('#pdPlates').innerHTML = top.map((c, i) => `<li class="pd-plate p${i + 1}${c === me ? ' me' : c.isPlayer ? ' hum' : ''}" data-i="${i}"><span class="pd-pos">${i + 1}</span>`
       + `<span class="pd-who"><span class="chip" style="background:${c.color};color:${textColor(c.color)}">${c.number}</span><b>${c === me ? 'Ty' : esc(c.name)}</b></span><span class="pd-t">${res(c)}</span></li>`).join('');
@@ -2644,14 +2651,15 @@
   window.addEventListener('blur', () => { podKey = null; });
 
   // ════════════════════════ GRA ONLINE ════════════════════════
-  // Gospodarz liczy całą symulację (fizyka, AI, uszkodzenia, okrążenia) i ~25×/s rozsyła stan aut.
+  // Gospodarz liczy całą symulację (fizyka, AI, uszkodzenia, okrążenia) i 30–45×/s rozsyła stan aut (paczka binarna, ~0,6 KB).
   // Gość wysyła tylko sterowanie. Własne auto przewiduje lokalnie (skręt działa od razu), a po każdej
   // paczce cofa je do stanu gospodarza i odtwarza wejścia, których gospodarz jeszcze nie potwierdził.
   // Pozostałe auta są ekstrapolowane wzdłuż toru do tej samej chwili, w której jest własne auto.
   // Dwa kanały: WebRTC (PeerJS, bezpośrednio) i przekaźnik MQTT (publiczne brokery przez WebSocket) — ten drugi
   // działa, gdy NAT (sieć komórkowa, CGNAT) blokuje połączenie bezpośrednie. Oba udają DataConnection z PeerJS.
-  const PROTO = 4, ROOM = 'slipstream500-', CODE_CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', MAXP = 8;
-  const SNAP_HZ = 25, SNAP_RELAY = 20, IN_HZ = 60, IN_RELAY = 30;   // paczki stanu / wejścia gościa na sekundę
+  const PROTO = 5, ROOM = 'slipstream500-', CODE_CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', MAXP = 8;
+  const SNAP_RELAY = 20, SLOW_HZ = 4, IN_HZ = 60, IN_RELAY = 30;   // paczki na sekundę: stan (przekaźnik), dane wolnozmienne, wejścia gościa
+  const snapHz = () => net.guests.size <= 3 ? 45 : 30;               // stan przez P2P — przy pełnym pokoju rzadziej, żeby nie zapchać łącza gospodarza
   const RELAY_NS = 's500/2/';   // tematy: <ns><KOD>/h (skrzynka gospodarza), <ns><KOD>/g/<id> (skrzynka gościa)
   const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
   const QS = new URLSearchParams(location.search), FORCE_RELAY = QS.get('relay') === '1', NO_RELAY = QS.get('p2p') === '1';
@@ -2665,6 +2673,43 @@
   const F = ['x', 'y', 'psi', 'vx', 'vy', 'r', 'delta', 'throttle', 'brake', 's', 'd', 'prog', 'u', 'speed', 'slipF', 'slipR', 'wheelspin',
     'draft', 'dirty', 'aeroLoose', 'sideDrag', 'hit', 'scrape', 'latG', 'lonG', 'axf', 'tire'];
   const SURF = ['asphalt', 'apron', 'grass', 'pit'], STAT = ['racing', 'finished', 'dnf', 'out'], PITPH = [null, 'in', 'stop', 'out'];
+  // Paczka stanu jest binarna: typ i mnożnik każdego pola z F (f = float32, h = int16, H = uint16, b = int8, B = uint8). JSON miał ~1,7 KB,
+  // czyli dwa pakiety UDP (zgubienie jednego kasowało cały stan) i ~3,4 Mbit/s wysyłania przy 7 gościach — zapchane łącze gospodarza
+  // podnosiło ping wszystkim. Binarnie to ~0,6 KB, zawsze jeden pakiet.
+  const FT = [['f'], ['f'], ['f'], ['h', 300], ['h', 300], ['h', 4000], ['h', 40000], ['B', 255], ['B', 255], ['f'], ['h', 400], ['f'], ['h', 300], ['h', 300], ['h', 10000], ['h', 10000], ['B', 50],
+    ['B', 500], ['B', 500], ['B', 500], ['B', 1000], ['B', 255], ['B', 255], ['b', 30], ['b', 30], ['h', 300], ['H', 10000]];
+  const TY = { f: ['Float32', 4], h: ['Int16', 2, -32768, 32767], H: ['Uint16', 2, 0, 65535], b: ['Int8', 1, -128, 127], B: ['Uint8', 1, 0, 255] };
+  const PHASE = ['pace', 'green', 'checkered'], SNAP_HEAD = 24, CAR_BYTES = FT.reduce((a, [k]) => a + TY[k][1], 0) + 6;
+  function packSnap() {
+    const cs = race.cars, v = new DataView(new ArrayBuffer(SNAP_HEAD + cs.length * CAR_BYTES)); let o = SNAP_HEAD;
+    const put = (k, q, x) => { const [n, sz, lo, hi] = TY[k]; v['set' + n](o, k === 'f' ? x : clamp(Math.round(x * q), lo, hi)); o += sz; };
+    v.setUint8(0, 1); v.setUint8(1, cs.length);            // bajty 2–7: potwierdzenie wejść i jego wiek, osobne dla każdego gościa (stampSnap)
+    v.setFloat32(8, race.t); v.setUint8(12, Math.max(0, PHASE.indexOf(race.phase))); v.setUint8(13, race.finishedCount); v.setInt16(14, race.leaderLap);
+    v.setFloat32(16, race.greenT ?? NaN); v.setFloat32(20, race.firstFinishT ?? NaN);
+    for (const c of cs) {
+      F.forEach((k, i) => put(FT[i][0], FT[i][1], c[k] || 0));
+      put('B', 1, SURF.indexOf(c.surface) | STAT.indexOf(c.status) << 2 | pitCode(c) << 4); put('B', 1, c.pos || 0); put('h', 1, c.lapsDone); put('H', 100, c.pit ? c.pit.t : 0);
+    }
+    return v.buffer;
+  }
+  function stampSnap(buf, ack, age) { const b = buf.slice(0), v = new DataView(b); v.setUint32(2, ack); v.setUint16(6, clamp(Math.round(age * 1e4), 0, 65535)); return b; }
+  function packInput(q, c) { const v = new DataView(new ArrayBuffer(9)); v.setUint8(0, 2); v.setUint32(1, q); v.setInt16(5, Math.round(c.steer * 32767)); v.setUint8(7, Math.round(c.throttle * 255)); v.setUint8(8, Math.round(c.brake * 255)); return v.buffer; }
+  // paczka binarna → wiadomość w takiej postaci jak z kanału JSON; uszkodzona albo nieznana → null
+  function unpack(data) {
+    try {
+      const v = data instanceof ArrayBuffer ? new DataView(data) : new DataView(data.buffer, data.byteOffset, data.byteLength), kind = v.getUint8(0);
+      if (kind === 2) return { t: 'in', q: v.getUint32(1), s: v.getInt16(5) / 32767, a: v.getUint8(7) / 255, b: v.getUint8(8) / 255 };
+      if (kind !== 1) return null;
+      const num = x => isNaN(x) ? null : x; let o = SNAP_HEAD;
+      const get = (k, q) => { const [n, sz] = TY[k], x = v['get' + n](o); o += sz; return k === 'f' ? x : x / q; };
+      const m = { t: 's', k: v.getUint32(2), ka: v.getUint16(6) / 1e4, T: v.getFloat32(8), ph: PHASE[v.getUint8(12)], fc: v.getUint8(13), ll: v.getInt16(14), gT: num(v.getFloat32(16)), ff: num(v.getFloat32(20)), c: [] };
+      for (let i = v.getUint8(1); i > 0; i--) {
+        const a = FT.map(([k, q]) => get(k, q)), fl = get('B', 1);
+        a.push(fl & 3, fl >> 2 & 3, get('B', 1), get('h', 1), fl >> 4 & 7, get('H', 100)); m.c.push(a);
+      }
+      return m;
+    } catch (e) { return null; }
+  }
   // pit stop w paczce: 0 brak, 1–3 faza, 4 zgłoszony zjazd; do tego pozostały czas serwisu
   const pitCode = c => c.pit ? PITPH.indexOf(c.pit.ph) : c.pitReq ? 4 : 0;
   const r3 = x => Math.round(x * 1000) / 1000;
@@ -2690,7 +2735,7 @@
 
   function netStatus(text) { $('#netStatus').textContent = text || ''; }
   function netSend(m) { if (net.host && net.host.open) net.host.send(m); }
-  function netSendFast(m) { if (net.host && net.host.open) net.host.sendFast(m); }
+  function netSendFast(m, bin) { if (net.host && net.host.open) net.host.sendFast(m, bin); }
   function netBroadcast(m) { for (const g of net.guests.values()) if (g.conn.open) g.conn.send(m); }
 
   // ─── transport: wspólny interfejs send / open / close / peer / kind / on('data' | 'close' | 'error') ───
@@ -2704,16 +2749,17 @@
   // retransmisji, jak UDP. Idą nim paczki stanu, sterowanie i ping — w kanale niezawodnym jedna zgubiona paczka wstrzymuje
   // wszystkie następne, dopóki nie dotrze jej powtórka (skoki pingu o setki ms na Wi-Fi). Kanał „negocjowany” (ten sam id
   // po obu stronach) nie wymaga dodatkowej wymiany ofert.
-  const FAST_ID = 64, FAST_BUF = 16384;
+  const FAST_ID = 64, FAST_BUF = 3000;   // kolejka wysyłania najwyżej ~5 paczek stanu: zapchane łącze ma gubić stare stany, a nie dowozić je z sekundowym opóźnieniem
   function p2pConn(dc) {
     const c = new Conn(dc.peer, 'p2p');
     let shut = false, fast = null;
     Object.defineProperty(c, 'open', { get: () => dc.open });
     c.send = m => { try { dc.send(m); } catch (e) { console.warn('[online] send', e); } };
-    c.sendFast = m => {
-      if (!fast || fast.readyState !== 'open') return c.send(m);
+    // bin: ta sama wiadomość w postaci binarnej (m może być wtedy null)
+    c.sendFast = (m, bin) => {
+      if (!fast || fast.readyState !== 'open') return c.send(m || unpack(bin));
       if (fast.bufferedAmount > FAST_BUF) return;   // łącze zapchane — paczkę pomijamy, zamiast ustawiać w kolejce; następna będzie świeższa
-      try { fast.send(JSON.stringify(m)); } catch (e) { c.send(m); }
+      try { fast.send(bin || JSON.stringify(m)); } catch (e) { c.send(m || unpack(bin)); }
     };
     c.close = () => { try { if (fast) fast.close(); dc.close(); } catch (e) { /* już zamknięte */ } };
     c.turn = false;   // czy połączenie idzie przez serwer TURN (pośrednik), a nie bezpośrednio
@@ -2731,7 +2777,8 @@
     dc.on('open', () => {
       try {
         fast = dc.peerConnection.createDataChannel('s500-fast', { negotiated: true, id: FAST_ID, ordered: false, maxRetransmits: 0 });
-        fast.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (err) { return; } c.emit('data', m); };
+        fast.binaryType = 'arraybuffer';
+        fast.onmessage = e => { let m; if (typeof e.data === 'string') { try { m = JSON.parse(e.data); } catch (err) { return; } } else m = unpack(e.data); if (m) c.emit('data', m); };
       } catch (e) { console.warn('[online] kanał bez retransmisji', e); fast = null; }
       c.emit('open');
     });
@@ -2746,12 +2793,15 @@
     get open() { return !this.closed && this.cli.connected; }
     pub(o) { try { this.cli.publish(this.tx, JSON.stringify(o), { qos: 0 }); } catch (e) { console.warn('[przekaźnik] publish', e); } }
     send(m) { if (this.open) this.pub({ f: this.me, m }); }
-    sendFast(m) { this.send(m); }
+    // binarnie tylko do skrzynki gościa (pisze do niej wyłącznie gospodarz); skrzynka gospodarza jest wspólna, więc tam wiadomość musi nieść nadawcę
+    sendFast(m, bin) { if (bin && !m) { if (this.open) try { this.cli.publish(this.tx, new Uint8Array(bin), { qos: 0 }); } catch (e) { console.warn('[przekaźnik] publish', e); } } else this.send(m); }
     close() { if (this.closed) return; if (this.cli.connected) this.pub({ f: this.me, x: 1 }); this.closed = true; this.emit('close'); }
     rx(o) { if (this.closed) return; if (o.x) { this.closed = true; this.emit('close'); } else if (o.m && typeof o.m === 'object') this.emit('data', o.m); }
   }
   function relayParse(buf) {
-    try { const o = JSON.parse(typeof buf === 'string' ? buf : new TextDecoder().decode(buf)); return o && typeof o === 'object' && typeof o.f === 'string' ? o : null; }
+    try {
+      if (typeof buf !== 'string' && buf[0] === 1) { const m = unpack(buf); return m && { f: 'h', m }; }   // stan od gospodarza
+      const o = JSON.parse(typeof buf === 'string' ? buf : new TextDecoder().decode(buf)); return o && typeof o === 'object' && typeof o.f === 'string' ? o : null; }
     catch (e) { return null; }
   }
   function mqttOpen(url) {
@@ -2764,22 +2814,22 @@
       c.on('error', e => console.warn('[przekaźnik]', url, e && e.message));
     });
   }
-  // pierwsze `n` osiągalnych brokerów w stałej kolejności listy (próby idą równolegle)
-  async function relayBrokers(n, alive) {
-    const tries = BROKERS.map(mqttOpen), got = [];
-    const drop = from => tries.slice(from).forEach(p => p.then(c => c && c.end(true)));
-    for (let i = 0; i < tries.length; i++) {
-      const c = await tries[i];
-      if (!alive()) { if (c) c.end(true); got.forEach(g => g.end(true)); drop(i + 1); return []; }
-      if (c) got.push(c);
-      if (got.length === n) { drop(i + 1); break; }
-    }
-    return got;
+  // Wszystkie brokery naraz: up(cli) od razu po połączeniu z każdym, none() gdy żaden nie odpowiada. Gospodarz słucha na wszystkich,
+  // a gość wita się przez wszystkie i zostaje na tym, z którego pierwszego przyszła odpowiedź — czyli na najszybszym dla tej pary.
+  function relayBrokers(alive, up, none) {
+    let left = BROKERS.length, n = 0;
+    for (const url of BROKERS) mqttOpen(url).then(c => {
+      left--;
+      if (c && !alive()) c.end(true); else if (c) { n++; up(c); }
+      if (!left && !n && alive()) none();
+    });
   }
   function iceServers() {
+    // przeglądarka nie wybiera TURN-a po opóźnieniu, więc przy obu na liście gra w Polsce potrafiła iść przez USA (+100–200 ms)
+    const turn = new Date().getTimezoneOffset() > 150 ? 'us-0' : 'eu-0';
     const l = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' },
       // TURN także po TCP — w sieciach, które blokują UDP (szkoły, firmy, część hotspotów), to jedyna droga do P2P
-      { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478', 'turn:eu-0.turn.peerjs.com:3478?transport=tcp', 'turn:us-0.turn.peerjs.com:3478?transport=tcp'],
+      { urls: [`turn:${turn}.turn.peerjs.com:3478`, `turn:${turn}.turn.peerjs.com:3478?transport=tcp`],
         username: 'peerjs', credential: 'peerjsp' }];
     // TURN bez loginu i hasła przeglądarka odrzuca (RTCPeerConnection rzuca wyjątek) — wtedy zostaje sam STUN
     const own = String(cfg.turnUrl || '').split(/[\s,]+/).filter(u => /^stun:\S+$/.test(u) || /^turns?:\S+$/.test(u) && cfg.turnUser && cfg.turnPass);
@@ -2861,12 +2911,11 @@
     const h = net.hs = { code, tries, p2p: P2P ? 'wait' : 'down', relay: RELAY ? 'wait' : 'down' };
     netStatus('zakładanie pokoju…');
     if (P2P) hostPeer(h);
-    if (RELAY) relayBrokers(2, () => net.hs === h).then(cs => {
-      if (net.hs !== h) return;
-      net.relay = cs;
-      for (const c of cs) { c.on('message', (t, b) => relayHostRx(c, h, b)); c.subscribe(RELAY_NS + code + '/h', { qos: 0 }); }
-      h.relay = cs.length ? 'up' : 'down'; hostCheck(h);
-    });
+    if (RELAY) relayBrokers(() => net.hs === h, c => {
+      net.relay.push(c);
+      c.on('message', (t, b) => relayHostRx(c, h, b)); c.subscribe(RELAY_NS + code + '/h', { qos: 0 });
+      h.relay = 'up'; hostCheck(h);
+    }, () => { h.relay = 'down'; hostCheck(h); });
   }
   function hostPeer(h) {
     let peer;
@@ -2939,7 +2988,7 @@
       if (!e) return;
       const [k, x] = e;
       net.guests.delete(k); net.guests.set(conn.peer, x);
-      Object.assign(x, { conn, lastRx: nowS() }); x.p.via = 'p2p';
+      Object.assign(x, { conn, lastRx: nowS(), slow: [] }); x.p.via = 'p2p';
       conn.send({ t: 'upok' });
       return renderNet();
     }
@@ -2950,7 +2999,7 @@
       if (net.players.length >= MAXP) return bye('Pokój jest pełny');
       const p = { id: conn.peer, name: cleanName(m.name), host: false, assists: m.assists !== false, rtt: null, via: conn.kind };
       assignCar(p, m.car);
-      net.guests.set(conn.peer, { conn, p, key: typeof m.key === 'string' ? m.key.slice(0, 32) : null, ack: 0, lastRx: nowS(), evq: [], snapT: 0, snapN: 0 });
+      net.guests.set(conn.peer, { conn, p, key: typeof m.key === 'string' ? m.key.slice(0, 32) : null, ack: 0, ackAt: 0, lastRx: nowS(), evq: [], snapT: 0, slowT: 0, slow: [] });
       net.players.push(p);
       conn.send({ t: 'welcome', id: p.id });
       if (state === 'race') feed(`${p.name} dołącza do pokoju — pojedzie w następnym wyścigu`, 'good');
@@ -2960,7 +3009,7 @@
     switch (m.t) {
       case 'in': {
         if (!(m.q > g.ack)) break;
-        g.ack = m.q;
+        g.ack = m.q; g.ackAt = nowS();
         const c = carOf(g.p.id);
         if (c) { c.ctl.steer = clamp(+m.s || 0, -1, 1); c.ctl.throttle = clamp(+m.a || 0, 0, 1); c.ctl.brake = clamp(+m.b || 0, 0, 1); }
         break;
@@ -2984,7 +3033,7 @@
     net.players = net.players.filter(p => p !== g.p);
     const c = carOf(g.p.id);
     if (c) {   // auto zostaje w stawce, prowadzi je AI
-      c.isPlayer = false; c.driver = new Sim.Driver(c, race, race.opt.difficulty);
+      c.isPlayer = false; c.driver = new Sim.Driver(c, race, Math.min(10, race.opt.difficulty));   // skala umiejętności kończy się na 10
       race.events.push({ type: 'left', car: c });
     } else if (state === 'menu') netStatus(`${g.p.name} opuszcza pokój`);
     renderNet();
@@ -3005,33 +3054,46 @@
   // wszystkie pola, których używa handleEvents (t: czas postoju, on: zgłoszenie zjazdu)
   const serEv = e => ({ type: e.type, car: e.car && e.car.id, a: e.a && e.a.id, b: e.b && e.b.id, v: e.v != null ? r3(e.v) : undefined, why: e.why,
     t: e.t != null ? r3(e.t) : undefined, on: e.on });
-  // paczka stanu dla wybranych gości (każdy ma własne tempo i własną kolejkę zdarzeń); co 5. paczka lub przy zdarzeniach — dane wolnozmienne
-  function hostSnap(force, list = [...net.guests.values()]) {
-    let base = null, sl = null;
+  // dane wolnozmienne (uszkodzenia, okrążenia, wyniki) jednego auta; zaokrąglone, żeby szum na dalekich cyfrach nie udawał zmiany
+  const r2 = x => Math.round(x * 100) / 100, rObj = (o, f) => { const q = {}; for (const k in o) q[k] = typeof o[k] === 'number' ? f(o[k], k) : o[k]; return q; };
+  const slowOf = c => ({ dm: rObj(c.dmg, (x, k) => k === 'temp' ? Math.round(x) : r3(x)), fx: rObj(c.fx, r3), ps: c.pits, ll: c.lastLap && r3(c.lastLap), bl: isFinite(c.bestLap) ? r3(c.bestLap) : null,
+    n: c.laps.length, ft: c.finishT, fp: c.finishPos, dr: c.dnfReason, dt: c.dnfT, ip: c.isPlayer });
+  // Stan aut idzie zawsze kanałem bez retransmisji. Dane wolnozmienne i zdarzenia nie mogą zginąć, więc idą osobno kanałem niezawodnym —
+  // zdarzenia od razu, reszta 4×/s i tylko dla aut, u których coś się zmieniło.
+  function hostSnap(list) {
+    let buf = null, slow = null;
+    const now = nowS();
     for (const g of list) {
       if (!g.conn.open) continue;
-      base = base || { t: 's', T: r3(race.t), ph: race.phase, gT: race.greenT, ll: race.leaderLap, fc: race.finishedCount, ff: race.firstFinishT ?? null,
-        c: race.cars.map(c => F.map(k => r3(c[k] || 0)).concat([SURF.indexOf(c.surface), STAT.indexOf(c.status), c.pos || 0, c.lapsDone, pitCode(c), c.pit ? r3(c.pit.t) : 0])) };
-      const m = Object.assign({ k: g.ack }, base);
-      if (force || g.snapN++ % 5 === 0 || g.evq.length) m.sl = sl = sl || race.cars.map(c => ({ dm: c.dmg, fx: c.fx, ps: c.pits, ll: c.lastLap, bl: isFinite(c.bestLap) ? c.bestLap : null,
-        n: c.laps.length, ft: c.finishT, fp: c.finishPos, dr: c.dnfReason, dt: c.dnfT, ip: c.isPlayer }));
+      g.conn.sendFast(null, stampSnap(buf = buf || packSnap(), g.ack, g.ackAt ? now - g.ackAt : 0));
+      const m = {};
+      if (g.slowT <= 0 || g.evq.length) {      // razem ze zdarzeniem idzie to, co się właśnie zmieniło (np. pozycja na mecie do banera „Meta — P3”)
+        g.slowT = 1 / SLOW_HZ;
+        if (g.conn.kind === 'relay' && now - (g.fullAt || 0) > 3) { g.fullAt = now; g.slow = []; }   // przekaźnik (QoS 0) może zgubić wiadomość — co 3 s komplet
+        slow = slow || race.cars.map(c => { const o = slowOf(c); return [o, JSON.stringify(o)]; });
+        slow.forEach(([o, s], i) => { if (g.slow[i] !== s) { g.slow[i] = s; (m.sl = m.sl || []).push([i, o]); } });
+      }
       if (g.evq.length) { m.e = g.evq; g.evq = []; }
-      // sama pozycja aut — kanałem bez retransmisji; dane wolnozmienne i zdarzenia nie mogą zginąć
-      if (m.sl || m.e) g.conn.send(m); else g.conn.sendFast(m);
+      if (m.sl || m.e) g.conn.send(Object.assign({ t: 'sl' }, m));
     }
+  }
+  // koniec wyścigu: pełny stan kanałem niezawodnym — od niego zależą wyniki u gości
+  function hostFinal() {
+    const sl = race.cars.map((c, i) => [i, slowOf(c)]), s = unpack(packSnap());
+    for (const g of net.guests.values()) if (g.conn.open) { g.conn.send({ t: 'sl', sl }); g.conn.send(Object.assign(s, { k: g.ack, ka: 0 })); g.conn.send({ t: 'done' }); }
   }
   function hostAfterUpdate(dt) {
     const ev = race.events.length ? race.events.map(serEv) : null, due = [];
     for (const g of net.guests.values()) {
       if (ev) { g.evq.push(...ev); if (g.evq.length > 300) g.evq.splice(0, g.evq.length - 300); }
-      g.snapT -= dt;
-      if (g.snapT <= 0) { g.snapT = Math.max(0, g.snapT + 1 / (g.conn.kind === 'relay' ? SNAP_RELAY : SNAP_HZ)); due.push(g); }
+      g.snapT -= dt; g.slowT -= dt;
+      if (g.snapT <= 0) { g.snapT = Math.max(0, g.snapT + 1 / (g.conn.kind === 'relay' ? SNAP_RELAY : snapHz())); due.push(g); }
     }
-    if (due.length) hostSnap(false, due);
+    if (due.length) hostSnap(due);
   }
   function netRaceStarted() {
-    Object.assign(net, { inputs: [], predAcc: 0, predicting: false, evIn: [], hostArr: null });
-    for (const g of net.guests.values()) Object.assign(g, { evq: [], snapT: 0, snapN: 0 });
+    Object.assign(net, { inputs: [], predAcc: 0, predicting: false, evIn: [], hostArr: null, clk: [], ownLead: null });
+    for (const g of net.guests.values()) Object.assign(g, { evq: [], snapT: 0, slowT: 0, slow: [], ackAt: 0 });
     if (net.mode === 'host') hostLobbyBroadcast();
   }
 
@@ -3086,21 +3148,31 @@
     if (NO_RELAY || !window.mqtt) return joinFail(j, 'off');
     netStatus({ ice: 'połączenie bezpośrednie nieudane — łączę przez przekaźnik…', silent: 'połączenie bezpośrednie nieudane — łączę przez przekaźnik…',
       nohost: 'szukam pokoju przez przekaźnik…', server: 'serwer P2P niedostępny — łączę przez przekaźnik…', nortc: 'brak WebRTC — łączę przez przekaźnik…' }[j.p2p] || 'łączenie przez przekaźnik…');
-    relayBrokers(1, () => live(j)).then(([cli]) => {
-      if (!live(j)) return;
-      if (!cli) return joinFail(j, 'down');
-      net.relay = [cli];
+    let picked = null;
+    relayBrokers(() => live(j) && !picked, cli => {
+      net.relay.push(cli);
       const conn = new RelayConn('host', cli, RELAY_NS + j.code + '/h', j.rid);
-      cli.on('message', (t, b) => { const o = relayParse(b); if (o && o.f === 'h') conn.rx(o); });
-      cli.subscribe(RELAY_NS + j.code + '/g/' + j.rid, { qos: 0 }, err => {
-        if (!live(j)) return;
-        if (err) return joinFail(j, 'down');
-        guestAttach(j, conn);
-        j.tm.push(setInterval(() => { if (live(j)) conn.send(helloMsg()); }, 1500));   // QoS 0 — powitanie ponawiamy
+      cli.on('message', (t, b) => {
+        const o = relayParse(b); if (!o || o.f !== 'h') return;
+        if (!picked) {
+          if (!live(j) || !o.m || (o.m.t !== 'welcome' && o.m.t !== 'bye')) return;
+          // pierwsza odpowiedź: ten broker jest najszybszy. Pozostałe tylko rozłączamy — wiadomość o zamknięciu wyrzuciłaby nas z pokoju (wspólne id)
+          picked = conn;
+          for (const c of net.relay) if (c !== cli) try { c.end(true); } catch (e) { /* już zamknięty */ }
+          net.relay = [cli];
+          guestAttach(j, conn, true);
+        }
+        if (picked === conn) conn.rx(o);
       });
-    });
+      cli.subscribe(RELAY_NS + j.code + '/g/' + j.rid, { qos: 0 }, err => {
+        if (err || !live(j) || picked) return;
+        conn.send(helloMsg());
+        j.tm.push(setInterval(() => { if (live(j) && !picked) conn.send(helloMsg()); }, 1500));   // QoS 0 — powitanie ponawiamy
+      });
+    }, () => joinFail(j, 'down'));
+    j.tm.push(setTimeout(() => { if (!picked && net.relay.length) joinFail(j, 'nohost'); }, Math.max(6, j.t0 + 10 - nowS()) * 1000));
   }
-  function guestAttach(j, conn) {
+  function guestAttach(j, conn, greeted) {
     net.host = conn;
     conn.on('data', m => { if (net.host !== conn) return; if (live(j)) joinMsg(j, conn, m); else guestMsg(m); });
     conn.on('close', () => {
@@ -3108,9 +3180,9 @@
       if (!live(j)) netLost('gospodarz zamknął pokój'); else if (conn.kind === 'p2p') j.fall('ice'); else joinFail(j, 'lost');
     });
     conn.on('error', () => { if (net.host === conn && !live(j)) netLost('połączenie z gospodarzem zerwane'); });
+    if (greeted) return;
     conn.send(helloMsg());
-    const relay = conn.kind === 'relay', wait = relay ? Math.max(4, j.t0 + 10 - nowS()) : 5;
-    j.tm.push(setTimeout(() => relay ? joinFail(j, 'nohost') : j.fall('silent'), wait * 1000));
+    j.tm.push(setTimeout(() => j.fall('silent'), 5000));
   }
   function joinMsg(j, conn, m) {
     if (!m || typeof m !== 'object') return;
@@ -3191,6 +3263,7 @@
       case 'lobby': net.players = Array.isArray(m.players) ? m.players.filter(p => p && typeof p === 'object').map(safeCar) : []; net.settings = m.settings; net.racing = !!m.racing; renderNet(); retrack(); break;
       case 'start': if (net.myId && m.opt.field.some(c => c.netId === net.myId)) { m.opt.field.forEach(safeCar); startRace(m.opt); } break;
       case 's': if (online() && state !== 'menu') guestSnap(m); break;
+      case 'sl': if (online() && state !== 'menu') guestSlow(m); break;
       case 'done': if (online() && state === 'race') startPodium(); break;
       case 'menu': if (online()) startAttract(); break;
       case 'pong': {   // mediana 5 ostatnich pomiarów — pojedyncza zacięta klatka (np. budowa toru po dołączeniu) nie zawyża pingu
@@ -3199,7 +3272,9 @@
       }
     }
   }
-  const lead = () => clamp(net.rtt, 0, 0.25);
+  // O ile rywale mają być przed swoją paczką. Własne auto wyprzedza stan gospodarza dokładnie o odtworzone wejścia (reconcile) i rywale muszą
+  // być w tej samej chwili: 30 ms różnicy to 2,4 m przy 290 km/h — auto z tunelu tuż za mną „wjeżdżało” we mnie i kolizja wyrzucała mnie w bok.
+  const lead = () => clamp(net.predicting && net.ownLead != null ? net.ownLead : net.rtt, 0, 0.3);
   // stan z paczki przesunięty o `age` sekund wzdłuż toru (z zachowaniem odległości od krawędzi)
   function extrapolate(c, now) {
     const b = c.net.b, tr = race.track, age = c.status === 'out' ? 0 : clamp(now - c.net.arr + lead(), 0, 0.5);
@@ -3211,20 +3286,30 @@
     c.psi = b.psi + b.r * age; c.r = b.r; c.vx = b.vx * cs - b.vy * sn; c.vy = b.vx * sn + b.vy * cs;
   }
   const DISP = ['delta', 'throttle', 'brake', 'u', 'speed', 'slipF', 'slipR', 'wheelspin', 'hit', 'scrape', 'latG', 'lonG', 'axf'];
-  function guestSnap(m) {
-    const now = nowS(), me = race.player;
+  // Kiedy paczka z chwili T dotarłaby bez opóźnień: przesunięcie zegarów z najszybszej paczki ostatniej sekundy. Bez tego każde wahnięcie sieci
+  // (paczka 30 ms później) od razu przesuwało auta o ~2,5 m. Korekta najwyżej 60 ms — dłuższa przerwa to już przycięcie gospodarza.
+  function hostClock(T, now) {
+    const q = net.clk = net.clk || []; q.push([now, now - T]);
+    while (now - q[0][0] > 1) q.shift();
+    let o = Infinity; for (const e of q) o = Math.min(o, e[1]);
+    return clamp(T + o, now - 0.06, now);
+  }
+  function guestSlow(m) {
     if (m.e) for (const e of m.e) net.evIn.push({ type: e.type, car: race.cars[e.car], a: race.cars[e.a], b: race.cars[e.b], v: e.v, why: e.why, t: e.t, on: e.on });
-    // paczki przychodzą dwoma kanałami i bez gwarancji kolejności — ze starszej bierzemy tylko zdarzenia i dane wolnozmienne
-    // (cofnięcie czasu o kilka sekund to już nowy wyścig)
-    const old = net.hostArr != null && m.T < net.hostT && net.hostT - m.T < 5;
-    if (!old) { net.hostT = m.T; net.hostArr = now; }
-    if (m.sl) m.sl.forEach((o, i) => {
-      const c = race.cars[i]; if (!c) return;
+    if (m.sl) for (const [i, o] of m.sl) {
+      const c = race.cars[i]; if (!c) continue;
       Object.assign(c, { dmg: o.dm, fx: o.fx, pits: o.ps || 0, lastLap: o.ll, bestLap: o.bl == null ? Infinity : o.bl, finishT: o.ft, finishPos: o.fp, dnfReason: o.dr, dnfT: o.dt, isPlayer: o.ip });
       c.laps.length = o.n;
-    });
-    if (old) return;
+    }
+  }
+  function guestSnap(m) {
+    const now = nowS(), me = race.player;
+    // paczki przychodzą bez gwarancji kolejności — starszą pomijamy (cofnięcie czasu o kilka sekund to już nowy wyścig)
+    if (net.hostArr != null && m.T < net.hostT && net.hostT - m.T < 5) return;
+    const arr = hostClock(m.T, now);
+    net.hostT = m.T; net.hostArr = now; net.hostSync = arr;
     race.phase = m.ph; race.greenT = m.gT; race.leaderLap = m.ll; race.finishedCount = m.fc; race.firstFinishT = m.ff == null ? undefined : m.ff;
+    let mine = null;
     m.c.forEach((a, i) => {
       const c = race.cars[i]; if (!c) return;
       const b = {}; F.forEach((k, j) => { b[k] = a[j]; });
@@ -3234,8 +3319,11 @@
       c.draft = b.draft; c.dirty = b.dirty; c.aeroLoose = b.aeroLoose; c.sideDrag = b.sideDrag;
       const first = !c.net;
       if (first) c.net = { ox: 0, oy: 0, op: 0 };
-      c.net.b = b; c.net.arr = now;
-      if (c === me && net.predicting) return reconcile(c, b, m.k);
+      // miejsce auta według poprzedniej paczki, ale na TĘ chwilę: narysowane ostatnio jest sprzed klatki, więc porównanie z nim
+      // cofało auto o v·16 ms (ponad metr przy 290 km/h) przy każdej paczce
+      else if (!(c === me && net.predicting)) { extrapolate(c, now); c.x += c.net.ox; c.y += c.net.oy; c.psi += c.net.op; }
+      c.net.b = b; c.net.arr = arr;
+      if (c === me && net.predicting) { mine = b; return; }
       for (const k of DISP) c[k] = b[k];
       if (first) { extrapolate(c, now); return; }
       // nowa ekstrapolacja zaczyna się tam, gdzie auto jest teraz na ekranie; różnica wygasa w ~0,3 s
@@ -3246,17 +3334,27 @@
       else { c.net.ox = c.net.oy = c.net.op = 0; }
       c.x += c.net.ox; c.y += c.net.oy; c.psi += c.net.op;
     });
+    if (mine) {
+      // wyprzedzenie własnego auta względem paczki: odtwarzane wejścia minus to, co gospodarz już przejechał, plus czas od ostatniej klatki
+      const own = net.inputs.reduce((a, i) => a + (i.q > m.k ? i.dt : 0), 0) - (m.ka || 0) + (now - (net.stepAt || now)) - (now - arr);
+      net.ownLead = net.ownLead == null ? own : net.ownLead + (own - net.ownLead) * 0.08;
+    }
+    if (mine) reconcile(me, mine, m.k, m.ka || 0);   // na końcu — zderzenia liczą się z już przestawionymi rywalami
     race.order = race.cars.slice().sort((a, b) => a.pos - b.pos);
   }
   // własne auto: stan gospodarza + ponowne odtworzenie niepotwierdzonych wejść
-  function reconcile(c, b, ack) {
+  // (ka: ile czasu gospodarz jechał już na potwierdzonym wejściu — tyle nie wolno odtworzyć drugi raz, bo auto skakało wzdłuż toru o 1–2 m)
+  function reconcile(c, b, ack, ka) {
     const px = c.x, py = c.y, pp = c.psi, ctl = Object.assign({}, c.ctl);
     for (const k of F) c[k] = b[k];
     net.inputs = net.inputs.filter(i => i.q > ack);
-    let acc = 0;
+    // Ostatnie ~30 ms odtwarzamy razem ze zderzeniami, tak jak zwykłą klatkę. Bez tego przy jeździe drzwi w drzwi każda paczka cofała auto
+    // w bryłę sąsiada, następna klatka je wypychała, a przesunięcia się sumowały — własne auto rysowało się nawet 6 m obok prawdziwego miejsca.
+    let acc = 0, left = net.inputs.reduce((a, i) => a + i.dt, 0) - ka;
     for (const i of net.inputs) {
-      c.ctl.steer = i.s; c.ctl.throttle = i.a; c.ctl.brake = i.b; acc += i.dt;
-      while (acc >= Sim.SUB) { race.predict(c, Sim.SUB, false); acc -= Sim.SUB; }
+      const skip = Math.min(ka, i.dt); ka -= skip;
+      c.ctl.steer = i.s; c.ctl.throttle = i.a; c.ctl.brake = i.b; acc += i.dt - skip;
+      while (acc >= Sim.SUB) { race.predict(c, Sim.SUB, left < 0.03); acc -= Sim.SUB; left -= Sim.SUB; }
     }
     Object.assign(c.ctl, ctl); net.predAcc = acc;
     race.events.length = 0;
@@ -3265,8 +3363,8 @@
     else { c.net.ox = c.net.oy = c.net.op = 0; }     // duża różnica (np. powrót na tor) — przeskok
   }
   function guestStep(dt) {
-    const now = nowS(), p = race.player;
-    if (net.hostArr != null) race.t = net.hostT + (now - net.hostArr);
+    const now = nowS(), p = race.player; net.stepAt = now;
+    if (net.hostArr != null) race.t = net.hostT + (now - net.hostSync);
     // bez świeżych danych od gospodarza nie przewidujemy dalej — auto rozjechałoby się ze stanem na serwerze
     const stale = net.hostArr == null || now - net.hostArr > 0.35;
     if (state === 'race' && net.hostArr != null && now - net.hostArr > 1.5 && bannerT <= 0) showBanner('Czekam na gospodarza…', 'dark', 'brak danych o wyścigu', 1);
@@ -3284,10 +3382,10 @@
       net.seq++;
       if (pred && !stale) {
         net.inputs.push({ q: net.seq, dt, s: p.ctl.steer, a: p.ctl.throttle, b: p.ctl.brake });
-        if (net.inputs.length > 90) net.inputs.splice(0, net.inputs.length - 90);
+        if (net.inputs.length > 400) net.inputs.splice(0, net.inputs.length - 400);   // ponad 1,5 s także przy 240 kl./s
       }
       net.sendT -= dt;
-      if (net.sendT <= 0) { net.sendT = 1 / (net.host && net.host.kind === 'relay' ? IN_RELAY : IN_HZ); netSendFast({ t: 'in', q: net.seq, s: r3(p.ctl.steer), a: r3(p.ctl.throttle), b: r3(p.ctl.brake) }); }
+      if (net.sendT <= 0) { net.sendT = Math.max(0, net.sendT + 1 / (net.host && net.host.kind === 'relay' ? IN_RELAY : IN_HZ)); netSendFast({ t: 'in', q: net.seq, s: r3(p.ctl.steer), a: r3(p.ctl.throttle), b: r3(p.ctl.brake) }, packInput(net.seq, p.ctl)); }
       if (pred && !stale) {
         net.predAcc += dt;
         while (net.predAcc >= Sim.SUB) { race.predict(p, Sim.SUB, true); net.predAcc -= Sim.SUB; }
@@ -3352,7 +3450,7 @@
     requestAnimationFrame(frame);
     lastRaf = performance.now();
     gfxTick(now - last);
-    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+    const dt = Math.min(net.mode ? 0.1 : 0.05, Math.max(0, (now - last) / 1000)); last = now;
     step(dt);
     renderer.render(scene, camera);
     if (state === 'menu' && garage) garage.draw(dt);
@@ -3364,7 +3462,7 @@
     wk.onmessage = () => {
       const now = performance.now();
       if (!net.mode || now - lastRaf < 100) return;
-      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+      const dt = Math.min(net.mode ? 0.1 : 0.05, Math.max(0, (now - last) / 1000)); last = now;
       step(dt);
     };
   } catch (e) { /* bez workera gospodarz w tle wstrzymuje wyścig */ }
@@ -3378,13 +3476,14 @@
         else {
           const p = race.player;
           if (p && p.status === 'racing') readInput(dt, p);
-          if (skipping) { for (let i = 0; i < 12 && !race.done; i++) race.update(0.1); }
+          if (skipping) { for (const t0 = performance.now(); !race.done && performance.now() - t0 < 25;) race.update(0.1); }   // ile się zmieści w klatce, nie stały krok
           else race.update(dt);
           if (host) hostAfterUpdate(dt);
         }
         handleEvents();
         if (!guest && race.done) {
-          if (host) { hostSnap(true); netBroadcast({ t: 'done' }); }
+          race.finishRest();            // reszta stawki dojeżdża do mety bez grafiki — pełne wyniki zamiast „w trasie”
+          if (host) hostFinal();
           startPodium();
         }
       } else if ((state === 'results' || state === 'podium') && guest) {

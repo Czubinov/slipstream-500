@@ -28,6 +28,8 @@ function runRace(track, diff, seed) {
   // attract: 10 aut AI, bez gracza; wyścig do pełnych okrążeń liczymy sami
   const race = new Sim.Race({ track, laps: 999, difficulty: diff, damage: DAMAGE, tires: TIRES, attract: true });
   if (SOLO) { race.cars = race.cars.slice(0, 1); race.order = race.cars.slice(); }
+  // poziomy 10 i 11: przewaga aut AI jak w prawdziwym wyścigu (attract jej nie włącza); starsze wersje symulacji (--sim) nie mają EDGE
+  if (Sim.EDGE) race.edge = Sim.EDGE[diff] || null;
   // attract = rozrzut umiejętności ±1,5 — tutaj stawka ma dokładnie zadany poziom (jak w prawdziwym wyścigu przy 10+)
   for (const c of race.cars) { const sk = diff >= 10 ? 10 : Sim.clamp(diff + (Math.random() - 0.5) * 0.8, 1, 10); c.driver = new Sim.Driver(c, race, sk); }
   const tr = race.track, st = {

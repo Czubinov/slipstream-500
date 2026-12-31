@@ -14,7 +14,7 @@
   const smooth = t => t * t * (3 - 2 * t);
   const mod = (a, n) => ((a % n) + n) % n;
 
-  // Każdy samochód jest fizycznie identyczny. Poziom trudności NIE zmienia tych liczb.
+  // Każdy samochód jest fizycznie identyczny. Poziom trudności NIE zmienia tych liczb — z wyjątkiem poziomów 10 i 11 (EDGE niżej).
   const CAR = {
     mass: 1550, iz: 2900, a: 1.34, b: 1.45, h: 0.46,
     length: 5.2, width: 1.95,
@@ -27,6 +27,14 @@
   CAR.wb = CAR.a + CAR.b;
   const NF0 = CAR.mass * G * CAR.b / CAR.wb, NR0 = CAR.mass * G * CAR.a / CAR.wb;
   const PEAK_SLIP = Math.tan(PI / (2 * CAR.C)) / CAR.B;
+
+  // Poziomy 10 i 11 mają być nie do wygrania przez człowieka, a identycznym autem zawsze da się wygrać (idealne okrążenie, wyjście z tunelu
+  // na ostatniej prostej). Dlatego AI dostaje tam jawną przewagę: moc i przyczepność na stałe, a `guards` najlepszych aut AI
+  // także zryw (do +surge mocy), dopóki najlepszy człowiek nie zostanie `clear` metrów z tyłu.
+  const EDGE = {
+    10: { power: 1.05, grip: 1.04, gear: 1.02, surge: 0.4, guards: 4, clear: 90 },
+    11: { power: 1.1, grip: 1.08, gear: 1.04, surge: 0.6, guards: 6, clear: 160 },
+  };
 
   const ROSTER = [
     { name: 'K. Nowak', number: 7, color: '#d7263d', color2: '#f4f1de', model: 'sedan' },
@@ -512,7 +520,7 @@
       this.hit = 0; this.scrape = 0; this.lastHitT = -9;
       this.lapStartT = null; this.lastLap = null; this.bestLap = Infinity; this.laps = [];
       this.finishT = null; this.finishPos = 0; this.resets = 0; this.stuckT = 0;
-      this.tire = 0; this.tireLap = 0; this.wearLap = 0; this.pit = null; this.pitReq = false; this.pits = 0; this.boost = this.boost || 1;
+      this.tire = 0; this.tireLap = 0; this.wearLap = 0; this.pit = null; this.pitReq = false; this.pits = 0; this.surge = 0;
     }
   }
 
@@ -642,6 +650,7 @@
 
     buildField() {
       const tr = this.track, o = this.opt;
+      this.edge = o.attract ? null : EDGE[Math.min(11, Math.floor(o.difficulty))] || null;
       let field;
       if (o.field) field = o.field.map(c => Object.assign({}, c));     // gra online: skład i kolejność ustala gospodarz
       else {
@@ -667,12 +676,24 @@
         c.vx = Math.cos(f.th) * tr.pace; c.vy = Math.sin(f.th) * tr.pace;
         // rozrzut umiejętności w stawce; na poziomie 10 i 11 cała stawka jeździ na maksimum
         const skill = c.skill != null ? c.skill : c.isPlayer ? 10 : o.difficulty >= 10 && !o.attract ? 10 : clamp(o.difficulty + (Math.random() - 0.5) * (o.attract ? 3 : 0.8), 1, 10);
-        // poziom 11: kierowcy jak na 10, ale silniki AI mają o 1% więcej mocy
-        if (!c.isPlayer && o.difficulty >= 11) c.boost = 1.01;
         c.pitBox = i;
         c.driver = new Driver(c, this, skill);
       });
       this.order = this.cars.slice();
+    }
+
+    // zryw czołowych aut AI (poziomy 10 i 11): pełny, gdy człowiek jest obok albo z przodu, i malejący do zera, gdy zostaje z tyłu
+    edgeTick(dt) {
+      const E = this.edge; if (!E) return;
+      let h = -Infinity;
+      for (const c of this.cars) if (c.isPlayer && c.status === 'racing') h = Math.max(h, c.prog);
+      let n = 0;
+      for (const c of this.order) {
+        if (c.isPlayer) { c.surge = 0; continue; }
+        let want = 0;
+        if (c.status === 'racing' && !c.pit && this.phase !== 'pace' && n < E.guards) { n++; want = h > -Infinity ? E.surge * clamp((E.clear - (c.prog - h)) / E.clear, 0, 1) : 0; }
+        c.surge = (c.surge || 0) + clamp(want - (c.surge || 0), -0.4 * dt, 0.4 * dt);
+      }
     }
 
     effects(car) {
@@ -680,7 +701,10 @@
       f.power = 1; f.drag = 1; f.df = 1; f.gripF = 1; f.gripR = 1; f.toe = 0;
       this.damageFx(car, m, D, f);
       const tg = tireGrip(car.tire);
-      f.power *= car.boost || 1; f.gripF *= tg; f.gripR *= tg;
+      f.gripF *= tg; f.gripR *= tg;
+      const E = this.edge;
+      f.gear = 1;
+      if (E && !car.isPlayer) { const z = car.surge || 0; f.power *= E.power * (1 + z); f.gear = E.gear + 0.12 * z; const g = E.grip * (1 + 0.15 * z); f.gripF *= g; f.gripR *= g; }
       return f;
     }
     damageFx(car, m, D, f) {
@@ -728,7 +752,7 @@
       car.slipF = aF; car.slipR = aR;
       let drive = 0;
       if (car.throttle > 0) {
-        const lim = clamp((tr.vGear - u) / 2, 0, 1);
+        const lim = clamp((tr.vGear * (e.gear || 1) - u) / 2, 0, 1);
         drive = car.throttle * driveForce(tr, u, e.power) * lim;
       }
       const brakeF = car.brake * CAR.brakeMu * (capF + capR);
@@ -836,6 +860,7 @@
 
     aiTick(dt) {
       this.aero();
+      this.edgeTick(dt);
       for (const c of this.cars) {
         if (c.status === 'out') continue;
         this.effects(c);
@@ -889,6 +914,7 @@
       let target = 92 + D.engine * 70 + D.front * 30;
       if (c.drafter && tr_gap(this.track, c) < 2.5) target += 16;   // chłodnica zasłonięta zderzakiem rywala
       D.temp += (target - D.temp) * Math.min(1, dt * 0.08);
+      if (c.isPlayer && !c.hotWarn && D.temp > 130) { c.hotWarn = true; this.events.push({ type: 'hot', car: c }); }
       if (D.front > 0.45 && c.speed > 20) {
         D.wearF += dt * 0.012 * (D.front - 0.45) * 4;
         if (D.wearF >= 1 && !D.flatF) { D.flatF = true; this.events.push({ type: 'flat', car: c }); }
@@ -1037,9 +1063,15 @@
           this.leaderLap = done;
           if (done === this.laps - 1 && !this.opt.attract) this.events.push({ type: 'white' });
         }
-        if (done >= this.laps && c.status === 'racing' && !this.opt.attract) {
-          c.status = 'finished'; c.finishT = this.t; c.finishPos = ++this.finishedCount;
-          if (c.finishPos === 1) { this.phase = 'checkered'; this.firstFinishT = this.t; this.events.push({ type: 'checkered', car: c }); }
+        // Szachownica kończy wyścig wszystkim: zwycięzca przejeżdża pełny dystans, a każdy następny (także zdublowany) kończy przy
+        // najbliższym przejeździe przez linię, z tyloma okrążeniami, ile zdążył. Bez tego zdublowany musiał dojechać cały dystans i zwykle
+        // nie zdążał przed zamknięciem wyścigu.
+        if ((done >= this.laps || (this.phase === 'checkered' && done >= 1)) && !this.opt.attract) {
+          c.status = 'finished'; c.finishT = this.t; c.finishLaps = done; this.finishedCount++;
+          const won = this.phase !== 'checkered';
+          if (won) { this.phase = 'checkered'; this.firstFinishT = this.t; }
+          this.standings();
+          if (won) this.events.push({ type: 'checkered', car: c });
           this.events.push({ type: 'finish', car: c });
         }
       }
@@ -1064,31 +1096,51 @@
       this.events.push({ type: 'pitreq', car: c, on: c.pitReq });
       return c.pitReq;
     }
+    // Zjazd awaryjny (AI): kapeć albo uszkodzenie, które bez naprawy kończy wyścig (rozbity przód → przegrzany silnik)
+    aiMustPit(c) {
+      const rem = this.laps - c.prog / this.track.len, D = c.dmg;
+      if (this.opt.damage !== 'full' || (rem < 1.3 && !this.opt.attract)) return false;
+      return D.flatF || D.flatR || ((D.temp > 126 || D.front > 0.75) && D.front > 0.4) || (D.health < 0.5 && rem > 2);
+    }
+    // Plan postojów (AI), liczony raz na okrążenie przed wjazdem do alei: ile jeszcze zjazdów i po których okrążeniach daje najmniejszą
+    // stratę do mety. Zwraca true, gdy najlepszy plan zaczyna się zjazdem teraz.
+    // Zużycie ponad ~95% to nie tylko wolniejszy łuk: przyczepność spada lawinowo (auto wypada na bandę), a powyżej 120% opona pęka —
+    // dlatego kara rośnie z kwadratem. (Bez niej cała stawka jeździła do 130% i rozbijała się w połowie dłuższych wyścigów.)
     aiWantsPit(c) {
-      const rem = this.laps - c.prog / this.track.len, D = c.dmg, full = this.opt.damage === 'full';
-      if (rem < 1.3 && !this.opt.attract) return false;
-      if (full && (D.flatF || D.flatR)) return true;
-      if (full && D.health < 0.5 && rem > 3) return true;
+      const len = this.track.len, rem = this.laps - c.prog / len;
       if (!this.tireK) return false;
-      const per = c.wearLap || this.tireK * this.track.len * 0.75;
       if (this.opt.attract) return c.tire > c.driver.pitAt * 0.85;
-      // bilans czasu: strata na zużytych oponach do mety kontra strata w alei; zjazd teraz albo okrążenie później
-      const lap = this.lapEst, risk = this.opt.damage === 'full' ? 25 : 0;
-      const loss = w => lap * (1 - Math.sqrt(tireGrip(w))) + (w > 1.15 ? risk : 0);
-      const n = Math.max(0, Math.round(rem - 0.5)), pitLoss = this.pitLoss * c.driver.pitAt;
-      // każdy zespół ma swoje okno (±1,5 okr.), żeby cała stawka nie zjeżdżała naraz
-      const w0 = c.tire + c.driver.pitBias * per * 1.5;
-      let stay = 0, now = pitLoss, next = pitLoss + loss(w0 + per);
-      for (let j = 1; j <= n; j++) { stay += loss(c.tire + per * j); now += loss(per * j); if (j < n) next += loss(per * j); }
-      return c.tire > 0.2 && now < stay && now <= next;
+      if (rem < 1.3 || c.tire < 0.2) return false;
+      const per = c.wearLap || this.tireK * len * 0.75, lap = this.lapEst, pitLoss = this.pitLoss * (0.85 + 0.15 * c.driver.pitAt);
+      const loss = w => lap * (1 - Math.sqrt(tireGrip(w))) + 500 * Math.max(0, w - 0.95) ** 2 + 4000 * Math.max(0, w - 1.12) ** 2;
+      // każdy zespół ma swoje okno (±0,7 okr.), żeby cała stawka nie zjeżdżała naraz
+      const w0 = c.tire + per * (rem - Math.floor(rem)) + c.driver.pitBias * per * 0.7, L = Math.floor(rem);
+      const run = [0]; for (let j = 1; j <= L; j++) run.push(run[j - 1] + loss(per * j));   // strata przez j okrążeń na nowym komplecie
+      let best = Infinity, first = -1, cur = 0;
+      for (let j = 0; j <= L; j++) {                          // pierwszy zjazd po j okrążeniach (j = L: bez zjazdu)
+        if (j) cur += loss(w0 + per * j);
+        if (j === L) { if (cur < best) { best = cur; first = L; } break; }
+        const m = L - j;
+        for (let k = 1; k <= Math.min(m, 8); k++) {
+          const q = Math.floor(m / k), r = m - q * k, t = cur + k * pitLoss + (k - r) * run[q] + r * run[q + (r ? 1 : 0)];
+          if (t < best - 1e-9) { best = t; first = j; }
+        }
+      }
+      return first === 0;
     }
     pitLogic(c) {
       if (c.status !== 'racing' || this.phase === 'pace' || c.pit) return;
       if (c.isPlayer && !c.tireWarn && c.tire > 0.75) { c.tireWarn = true; this.events.push({ type: 'tirewarn', car: c }); }
-      if (!c.isPlayer && !c.pitReq && this.aiWantsPit(c)) c.pitReq = true;
-      if (!c.pitReq) return;
+      if (c.isPlayer && c.tireWarn === true && c.tire > 1.05) { c.tireWarn = 2; this.events.push({ type: 'tirewarn', car: c, v: 2 }); }
       const x = this.track.ds(c.s, this.track.pit.inS);
-      if (x > 15 + c.speed * 3 && x < 160 + c.speed * 5) {
+      if (!c.isPlayer && !c.pitReq) {
+        if (this.aiMustPit(c)) c.pitReq = true;
+        else if (x > 0 && x < 500 + c.speed * 5 && c.planLap !== c.lapsDone) { c.planLap = c.lapsDone; if (this.aiWantsPit(c)) c.pitReq = true; }
+      }
+      if (!c.pitReq) return;
+      // tor drogowy: autopilot przejmuje dopiero za ostatnim zakrętem przed aleją — szykanę Daytony jedzie się jeszcze normalnie, linią
+      const road = this.track.kind === 'road';
+      if (road ? x > 110 && x < 200 : x > 15 + c.speed * 3 && x < 160 + c.speed * 5) {
         c.pitReq = false; c.pit = { ph: 'in', t: 0, t0: this.t };
         c.driver.pitStart();
         this.events.push({ type: 'pitin', car: c });
@@ -1103,7 +1155,7 @@
     }
     applyService(c) {
       const D = c.dmg;
-      c.tire = 0; c.tireLap = -1; c.pits++; c.tireWarn = false;
+      c.tire = 0; c.tireLap = -1; c.pits++; c.tireWarn = false; c.hotWarn = false;
       if (this.opt.damage === 'full') {
         D.flatF = D.flatR = false; D.wearF = 0; D.toe *= 0.2; D.temp = Math.min(D.temp, 105);
         for (const z of ['front', 'rear', 'left', 'right']) D[z] *= 0.35;
@@ -1123,18 +1175,27 @@
       c.x = p.x; c.y = p.y; c.psi = f.th; c.r = 0; c.s = s; c.d = d;
       const v0 = 18; c.vx = Math.cos(f.th) * v0; c.vy = Math.sin(f.th) * v0;
       c.delta = 0; c.resets++; c.stuckT = 0; c.pit = null;
-      if (c.driver) c.driver.reset();
+      if (c.driver) { c.driver.reset(); if (tr.kind === 'oval') c.driver.rejoin = 25; }
       this.events.push({ type: 'reset', car: c });
     }
 
+    // Kolejność: przejechany dystans (na mecie — pełne okrążenia), przy równych okrążeniach czas na mecie, na końcu auta poza wyścigiem.
+    // Zdublowany, który minął linię tuż za zwycięzcą, jest więc za autami z okrążenia prowadzącego, które jeszcze dojeżdżają.
     standings() {
+      const len = this.track.len, dist = c => c.status === 'finished' ? c.finishLaps * len : c.prog;
       this.order = this.cars.slice().sort((a, b) => {
-        const ra = rank(a), rb = rank(b);
-        if (ra !== rb) return ra - rb;
-        if (a.status === 'finished' && b.status === 'finished') return a.finishPos - b.finishPos;
-        return b.prog - a.prog;
+        const oa = isOut(a), ob = isOut(b);
+        if (oa !== ob) return oa ? 1 : -1;
+        if (a.status === 'finished' && b.status === 'finished' && a.finishLaps === b.finishLaps) return a.finishT - b.finishT;
+        return dist(b) - dist(a);
       });
-      this.order.forEach((c, i) => { c.pos = i + 1; });
+      this.order.forEach((c, i) => { c.pos = i + 1; if (c.status === 'finished') c.finishPos = c.pos; });
+    }
+    // dojazd do mety bez grafiki: po końcu wyścigu ludzi reszta stawki AI dostaje prawdziwy wynik zamiast „w trasie”
+    finishRest() {
+      const t1 = this.t + this.lapEst * 1.6 + 30;
+      while (this.t < t1 && this.cars.some(c => c.status === 'racing' && !c.isPlayer)) this.tick(SUB);
+      this.standings();
     }
     gapToLeader(c) {
       const lead = this.order[0];
@@ -1142,20 +1203,24 @@
       if (lead.status === 'finished' && c.status === 'finished') return c.finishT - lead.finishT;
       return (lead.prog - c.prog) / Math.max(25, lead.speed * 0.9);
     }
-    lapsDown(c) { const lead = this.order[0]; return Math.floor((lead.prog - c.prog) / this.track.len); }
+    lapsDown(c) {
+      const lead = this.order[0];
+      if (lead.status === 'finished' && c.status === 'finished') return Math.max(0, lead.laps.length - c.laps.length);
+      return Math.floor((lead.prog - c.prog) / this.track.len);
+    }
     get done() {
       if (this.opt.attract) return false;
       if (this.cars.every(c => c.status !== 'racing')) return true;
       // koniec, gdy wszyscy ludzie są już po mecie (lub poza wyścigiem) i minęło kilka sekund
       const hs = this.cars.filter(c => c.isPlayer);
       if (this.finishedCount === 0) return false;
-      // online jeden zablokowany gracz nie może trzymać wszystkich: 90 s po zwycięzcy wyścig się kończy
-      if (this.opt.field && this.t - this.firstFinishT > 90) return true;
+      // online jeden zablokowany gracz nie może trzymać wszystkich, ale każdy jadący musi zdążyć dojechać do linii (jedno okrążenie z zapasem)
+      if (this.opt.field && this.t - this.firstFinishT > Math.max(60, this.lapEst * 1.4)) return true;
       if (!hs.length || hs.some(c => c.status === 'racing')) return false;
       return this.t - Math.max(this.firstFinishT ?? 0, ...hs.map(c => c.finishT ?? c.dnfT)) > 9;
     }
   }
-  function rank(c) { return c.status === 'finished' ? 0 : (c.status === 'racing' ? 1 : 2); }
+  function isOut(c) { return c.status === 'dnf' || c.status === 'out'; }
   function tr_gap(tr, c) { return tr.ds(c.s, c.drafter.s) - CAR.length; }
 
   function contact(c, px, py, nx, ny, pen, e, mu) {
@@ -1199,6 +1264,7 @@
       this.car = car; this.race = race; this.skill = skill;
       const k = this.k = (skill - 1) / 9;
       this.use = (race.track.kind === 'road' ? 0.87 : 0.9) + 0.08 * k;   // wykorzystanie granicy przyczepności
+      if (race.edge && race.track.kind === 'road' && !car.isPlayer) this.use -= 0.015;   // z przewagą tempo i tak jest wyższe, a zapas chroni przed obrotem w tłoku
       this.decel = 6.0 + 3.2 * k;                    // jak mocno odważy się hamować
       this.reaction = 0.42 - 0.3 * k;                // czas reakcji na ruch
       this.laneRate = 2.2 + 1.6 * k;                 // tempo zmiany pasa [m/s]
@@ -1222,7 +1288,55 @@
     reset() {
       this.mode = 'line'; this.lane = null; this.passCar = null; this.decT = 0; this.modeT = 0;
       this.dS = this.car.d; this.lo = -99; this.hi = 99; this.mistake = 0; this.mistakeT = 0; this.blockT = 0; this.t = 0; this.followV = 999;
-      this.atkSide = 0; this.commit = 0; this.heldT = 0;
+      this.atkSide = 0; this.commit = 0; this.heldT = 0; this.hz = null; this.rejoin = 0;
+    }
+    // poziomy 10–11: prędkość w łuku rośnie z pierwiastkiem przyczepności
+    get eg() { const E = this.race.edge; return E && !this.car.isPlayer ? Math.sqrt(E.grip * (1 + 0.15 * (this.car.surge || 0))) : 1; }
+    // kapeć albo opony starte do płótna — auto ledwo skręca
+    get limp() { const f = this.car.fx; return Math.min(f.gripF, f.gripR) < 0.6; }
+    // Zagrożenia daleko przed maską: auto obrócone, stojące, z kapciem, włączające się po resecie. Z 280 km/h hamuje się ~300 m, więc samo
+    // „auto z przodu” (70–110 m) to za późno — stąd brały się uderzenia w tył z różnicą 200 km/h.
+    findHazards() {
+      const c = this.car, race = this.race, tr = race.track, u = c.u, line = race.lines[this.lineName].v;
+      this.hz = null;
+      if (u < 15) return;
+      for (const o of race.cars) {
+        if (o === c || o.status === 'out' || (o.pit && tr.surface(o.s, o.d) === 3)) continue;
+        const ds = tr.ds(c.s, o.s);
+        if (ds < 3 || ds > 450) continue;
+        const head = Math.abs(angDiff(o.psi, tr.frame(o.s).th)), vo = Math.max(0, o.speed * Math.cos(head));
+        if (!(o.status === 'dnf' || (head > 0.7 && o.speed > 1) || vo < 0.65 * Math.min(u, race.vAt(line, o.s) * this.use))) continue;
+        if (ds > (u * u - vo * vo) / 11 + 50 + u * 0.5) continue;
+        (this.hz = this.hz || []).push(o);
+      }
+    }
+    // owal: wybierz wolny pas z dala od zagrożenia (true = pas wybrany)
+    avoid() {
+      const c = this.car, tr = this.race.track, u = c.u, hz = this.hz;
+      const pos = hz.map(o => { const ds = tr.ds(c.s, o.s), T = Math.min(1.5, ds / Math.max(5, u - o.speed)); return { d: o.d, d2: clamp(o.d + clamp(latV(tr, o), -4, 4) * T, -tr.halfW - tr.apron, tr.halfW), T }; });
+      const inWay = d => pos.some(h => Math.min(Math.abs(h.d - d), Math.abs(h.d2 - d)) < 3.3 || (h.d - d) * (h.d2 - d) < 0);
+      if (!inWay(this.lane != null ? this.lane : this.lineD(c.s + 40)) && !inWay(c.d)) return this.mode === 'avoid';
+      let best = null, bs = 1e9;
+      for (let d = -tr.halfW + 1.4; d <= tr.halfW - 2.4; d += 0.8) {
+        if (inWay(d)) continue;
+        let cost = Math.abs(d - c.d) + (this.laneFree(d, -9, 14) ? 0 : 6);
+        for (const h of pos) if ((h.d - c.d) * (h.d - d) < 0) cost += 5;      // nie przecinaj mu drogi, gdy da się ominąć z tej samej strony
+        if (cost < bs) { bs = cost; best = d; }
+      }
+      if (best == null) return false;
+      this.mode = 'avoid'; this.lane = best; this.passCar = null; this.atkSide = 0; this.commit = 0; this.modeT = 0;
+      return true;
+    }
+    // czy nikt szybszy nie dojedzie do mnie w ciągu T sekund (włączanie się do ruchu z pobocza)
+    clearBehind(T) {
+      const c = this.car, tr = this.race.track;
+      for (const o of this.race.cars) {
+        if (o === c || o.status === 'out' || o.d < -tr.halfW - 1) continue;
+        const ds = tr.ds(c.s, o.s);
+        if (ds > 9) continue;
+        if (ds > -10 || -ds < (o.speed - c.u) * T + 10) return false;
+      }
+      return true;
     }
     lineD(s) { return this.race.lines[this.lineName].d(s); }
     // atak na torze drogowym: pas obok rywala, ale gdy linia wyścigowa schodzi jeszcze bardziej do wewnątrz (szczyt łuku) — linia
@@ -1248,9 +1362,13 @@
       this.mistakeT -= dt;
       if (this.mistakeT <= 0 && Math.random() < dt * 0.05 * (1 - this.k) * (1 - this.k)) { this.mistake = 0.5 + Math.random() * 0.6; this.mistakeT = 8; }
       this.mistake = Math.max(0, this.mistake - dt);
+      // po powrocie na tor: rozpędzaj się po poboczu i włącz się dopiero w wolne miejsce, a nie z 60 km/h przed pociąg jadący 280
+      if (this.rejoin > 0) { this.rejoin -= dt; if (this.rejoin <= 0 || c.d > -tr.halfW + 0.5 || this.clearBehind(5)) { this.rejoin = 0; this.lane = null; } }
       // cel boczny z marginesem na sąsiadów
       let dT = clamp(this.planD(c.s + 15), -tr.halfW + 1.15, tr.halfW - 1.25);
-      if (c.status === 'finished') dT = clamp(this.lineD(c.s), -tr.halfW + 1.2, tr.halfW - 1.3);
+      const low = tr.kind === 'oval' && (this.limp || this.rejoin > 0);
+      if (low) dT = this.lane = -tr.halfW - tr.apron * 0.5;
+      if (c.status === 'finished') dT = clamp(this.lineD(c.s + 15), -tr.halfW + 1.2, tr.halfW - 1.3);   // ten sam punkt co w steer() — inaczej po mecie auta wjeżdżały w bandę
       // owal (poza superspeedwayem): w łuku auto na granicy przyczepności ucieka w górę toru — pas wyżej niż górna linia to jazda po bandzie
       // (tri-owal Daytony też: łuki o mniejszym promieniu i wejście po klotoidzie — pociąg pod samą bandą ociera się o nią przez cały łuk)
       const lim = tr.kind === 'oval' && (!tr.plate || !!tr.tri);
@@ -1263,7 +1381,8 @@
         const r = this.lane == null || (this.atkSide && (this.lineD(c.s + 15) - this.lane) * this.atkSide > 0) ? 10 : this.laneRate * (turn ? 0.6 : 1);
         this.dS += clamp(dT - this.dS, -r * dt, r * dt);
       } else {
-        const lrDown = this.laneRate * (turn ? 0.3 : 1), lrUp = this.laneRate * (turn ? (lim ? 0.35 : 0.7) : 1);   // w górę w łuku też powoli — wyhamowanie ruchu w bok na granicy przyczepności pcha na bandę
+        const av = turn && this.mode === 'avoid' ? 0.7 : 0;      // omijanie wraku: szybciej w bok także w łuku
+        const lrDown = this.laneRate * (turn ? Math.max(av, low ? 0.6 : 0.3) : 1), lrUp = this.laneRate * (turn ? Math.max(av, lim ? 0.35 : 0.7) : 1);   // w górę w łuku też powoli — wyhamowanie ruchu w bok na granicy przyczepności pcha na bandę
         this.dS += clamp(dT - this.dS, -lrDown * dt, lrUp * dt);
       }
       this.dS = clamp(this.dS, Math.min(this.lo, this.hi), Math.max(this.lo, this.hi));
@@ -1273,7 +1392,7 @@
 
     sideLimit(dT) {
       const c = this.car, tr = this.race.track;
-      let lo = tr.kind === 'road' ? -tr.halfW + 1.1 : -tr.halfW - 2, hi = tr.halfW - 1.1; this.hiCar = false;
+      let lo = tr.kind === 'road' ? -tr.halfW + 1.1 : this.limp || this.rejoin > 0 ? -tr.halfW - tr.apron + 1.2 : -tr.halfW - 2, hi = tr.halfW - 1.1; this.hiCar = false;
       // jazda w stawce na owalu: auto zbliżające się bokiem potrzebuje zapasu na wyhamowanie ruchu w poprzek
       const pack = packTrack(tr), myVd = pack ? latV(tr, c) : 0, lo0 = lo, hi0 = hi;
       let yt = null;
@@ -1306,6 +1425,10 @@
 
     decide() {
       const c = this.car, race = this.race, tr = race.track, k = this.k;
+      this.findHazards();
+      if (tr.kind === 'oval' && (this.limp || this.rejoin > 0)) { this.mode = 'line'; this.passCar = null; this.ahead = null; this.aheadDs = 1e9; return; }
+      if (this.hz && tr.kind === 'oval' && this.avoid()) { this.ahead = null; this.aheadDs = 1e9; return; }
+      if (this.mode === 'avoid') { this.mode = 'line'; this.lane = null; }
       if (c.status === 'finished') { this.lane = null; return; }
       let ahead = null, aheadDs = 1e9;
       const myD = this.lane != null ? this.lane : this.lineD(c.s + 20);
@@ -1322,11 +1445,15 @@
         if (!pc || pc.status === 'out' || dsp < -(CAR.length + 3) || this.modeT > 14) { this.mode = 'line'; this.lane = null; this.passCar = null; }
         else if (dsp > 20 && this.modeT > 4) { this.mode = 'line'; this.lane = null; this.passCar = null; }
         // tor drogowy: strefa hamowania tuż przed nami, a rywal wciąż z przodu — atak się nie uda, wracamy na linię za nim
+        // (poziomy 10–11: jestem już obok człowieka po wewnętrznej — dohamowanie do końca zamiast chowania się za niego)
+        else if (race.edge && pc.isPlayer && tr.kind === 'road' && dsp > -1 && dsp < CAR.length * 0.9 && (c.d - pc.d) * roadSide(race, c.s) > 1.8 && this.brakeSoon(1.2)) { this.atkSide = roadSide(race, c.s); this.commit = 1; this.modeT = 0; return; }
         else if (tr.kind === 'road' && dsp > -1 && this.brakeSoon(1.2)) { this.mode = 'line'; this.lane = null; this.passCar = null; this.cool = 3; }
         else if (this.modeT > 3 && dsp > CAR.length + 1 && c.speed <= pc.speed + 0.2 && this.laneFree(pc.d, -10, dsp - 3)) {
           // atak utknął bez pomocy z tyłu — wróć do tunelu za rywalem
           // (tor drogowy: z powrotem na linię — stały pas obok linii to w ciasnym łuku jazda dużo wolniejsza niż auto za nami)
-          this.mode = 'line'; this.lane = tr.kind === 'road' ? null : clamp(pc.d, -tr.halfW + 1.2, tr.halfW - 1.3); this.passCar = null; this.cool = 4;
+          // (owal poza superspeedwayem: tuż przed łukiem zostań w swoim pasie — zmiana pasa na wejściu kończyła się na bandzie)
+          const stay = tr.kind === 'oval' && !tr.plate && tr.inTurn(c.s + c.u * 1.6);
+          this.mode = 'line'; this.lane = tr.kind === 'road' ? null : clamp(stay ? this.dS : pc.d, -tr.halfW + 1.2, tr.halfW - 1.3); this.passCar = null; this.cool = 4;
         }
         else return;
       }
@@ -1342,8 +1469,10 @@
         let wantPass = gap < trig && (closing > needRun || wrecked) && !(this.cool > 0);
         // slingshot: dobry kierowca wychodzi z tunelu z nadwyżką prędkości tuż za rywalem
         if (!wantPass && drafting && k > 0.35 && gap < 4 + 6 * k && closing > 0.6 - 0.3 * k && !(this.cool > 0) && Math.random() < k * 0.25) wantPass = true;
+        // poziomy 10–11: za człowiekiem nie czeka się na nadwyżkę prędkości — atak na każdej prostej, resztę robi zryw
+        if (!wantPass && race.edge && ahead.isPlayer && gap < 14 && this.cool <= 0) wantPass = true;
         // manewr ustawia się przed zakrętem — w łuku tylko omijanie wraku
-        if (wantPass && tr.inTurn(c.s) && !wrecked) wantPass = false;
+        if (wantPass && !wrecked && tr.inTurn(c.s) && !(race.edge && ahead.isPlayer && tr.kind === 'road' && !slowTurn(race, c.s))) wantPass = false;
         // tor drogowy: atak tylko na prostej, na której zdąży się skończyć — nie w strefie hamowania (tam pas obok linii jest wolniejszy)
         if (wantPass && !wrecked && tr.kind === 'road' && this.brakeSoon(2.5)) wantPass = false;
         if (wantPass) {
@@ -1408,7 +1537,9 @@
       }
       if (this.mode === 'block' && this.modeT > 3) { this.mode = 'line'; this.lane = null; }
       // w ruchu trzymaj swój pas zamiast nurkować linią wyścigową przez sąsiadów
-      const traffic = race.cars.some(o => o !== c && o.status !== 'out' && Math.abs(tr.ds(c.s, o.s)) < 22 && Math.abs(o.d - c.d) < 5);
+      // (poziomy 10–11 poza superspeedwayem: pas trzyma się tylko z autem tuż obok — stały pas jest wolniejszy od linii i czołówka odpuszczała pogoń)
+      const near = race.edge && !tr.plate ? 9 : 22;
+      const traffic = race.cars.some(o => o !== c && o.status !== 'out' && Math.abs(tr.ds(c.s, o.s)) < near && Math.abs(o.d - c.d) < 5);
       if (this.mode === 'line') {
         if (traffic && oval) { if (this.lane == null) { const d = clamp(this.dS, -tr.halfW + 1.2, tr.halfW - 1.3); if (this.feasible(d) || tr.inTurn(c.s)) this.lane = d; } }
         // (tor drogowy: bez stałych pasów — np. po starcie od razu z pasa startowego na linię; odstęp od sąsiadów trzyma sideLimit)
@@ -1478,7 +1609,7 @@
     atkFeasible(d, sI) {
       const c = this.car, u = c.u, v = this.race.lines[this.lineName].v, b = this.decel + 0.4 + 0.8 * this.k;
       for (let x = 0; x <= Math.max(60, u * 2.2); x += 8) {
-        const s = c.s + x, w = ((this.lineD(s) - d) * sI > 0 ? this.race.vAt(v, s) : this.race.vLane(s, d)) * this.use;
+        const s = c.s + x, w = ((this.lineD(s) - d) * sI > 0 ? this.race.vAt(v, s) : this.race.vLane(s, d)) * this.use * this.eg;
         if (Math.sqrt(w * w + 2 * b * 0.85 * x) < u - 1) return false;
       }
       return true;
@@ -1502,7 +1633,7 @@
     feasible(d) {
       const c = this.car, u = c.u;
       for (let x = 0; x <= Math.max(60, u * 2.2); x += 8) {
-        const v = this.race.vLane(c.s + x, d) * this.use;
+        const v = this.race.vLane(c.s + x, d) * this.use * this.eg;
         if (Math.sqrt(v * v + 2 * this.decel * 0.7 * x) < u - 1) return false;
       }
       return true;
@@ -1556,11 +1687,23 @@
       // (atak na torze drogowym: obok rywala, nie za nim — bez zapasu; po decyzji w punkcie hamowania późniejsze i mocniejsze hamowanie)
       const lead = tr.kind === 'road' && !this.atkSide && (this.squeezed || (this.ahead && this.aheadDs < 3 + u * 0.4)) ? u * 0.35 : 0;
       const dec = this.atkSide ? this.decel + 0.4 + 0.8 * k : this.decel;
-      for (let x = 0; x <= horizon; x += 8) {
-        const v = this.vlim(c.s + x) * this.use * gs;
+      // kapeć albo jazda po płaskim poboczu owalu: tabele prędkości (świeże opony, przechylony pas) nie obowiązują — licz łuk z prawdziwą przyczepnością
+      const limp = this.limp, flat = tr.kind === 'oval' && c.d < -tr.halfW + 0.3;
+      if (limp || flat) {
+        const g = Math.min(c.fx.gripF, c.fx.gripR) * (limp ? 0.85 : 0.94), bk = flat ? 0 : tr.bank(c.s, c.d);
+        for (let x = 0; x <= horizon; x += 8) {
+          const k = tr.kappa(c.s + x, c.d), v = cornerSpeed(tr, Math.abs(k), k < 0 ? -bk : bk, g) * this.use;
+          vt = Math.min(vt, Math.sqrt(v * v + 2 * dec * 0.6 * x));
+        }
+        if (limp) vt = Math.min(vt, 45);
+      }
+      // poziomy 10–11: tam, gdzie ogranicza tylko bieg (prosta), gaz do końca — zapas `use` dotyczy łuków
+      const top = race.edge && !c.isPlayer ? tr.vGear - 0.5 : 1e9;
+      if (!flat) for (let x = 0; x <= horizon; x += 8) {
+        const lv = this.vlim(c.s + x), v = lv >= top ? 200 : lv * this.use * gs;
         vt = Math.min(vt, Math.sqrt(v * v + 2 * dec * Math.max(0, x - lead)));
       }
-      if (c.status === 'finished') vt = Math.min(vt, 0.72 * this.vlim(c.s));
+      if (c.status === 'finished') vt = Math.min(vt, Math.max(0.72 * Math.min(this.vlim(c.s), 90), u - 1.5));   // po mecie: łagodne zwolnienie, bez hamowania w łuku
       const vOwn = vt;
       // podążanie za autem z przodu (tor drogowy: za każdym autem na mojej drodze, także w ataku — auto wybrane w decide()
       // to tylko najbliższe linii 20 m dalej, a w szykanie i na dohamowaniu linia ucieka w bok od auta tuż przede mną)
@@ -1594,12 +1737,22 @@
         const gap = tr.ds(c.s, this.passCar.s) - CAR.length; fol2 = this.passCar;
         if (gap > -2 && gap < 12) { const room = gap - lerp(3, 0.5, k); vt = Math.min(vt, this.passCar.speed + (room > 0 ? Math.sqrt(2 * 4 * room) : room * 1.5)); }
       }
+      // wrak / bardzo wolne auto daleko z przodu na mojej drodze: hamuj od razu, nie dopiero z 50 m
+      if (this.hz) for (const o of this.hz) {
+        const ds = tr.ds(c.s, o.s);
+        if (ds < 3 || o.status === 'out') continue;
+        const at = road ? this.lineD(o.s) : this.dS;
+        if (Math.min(Math.abs(o.d - at), ds < 60 ? Math.abs(o.d - c.d) : 99) > 2.6) continue;
+        const vo = Math.max(0, o.speed * Math.cos(angDiff(o.psi, tr.frame(o.s).th))), room = ds - CAR.length - 4;
+        vt = Math.min(vt, Math.max(road ? 4.5 : 0, room > 0 ? Math.sqrt(vo * vo + 2 * 5.5 * room) : vo));
+      }
       // tor drogowy: jak długo auto z przodu trzyma mnie wolniej, niż sam bym jechał (powód do ataku)
       if (road) this.heldT = vt < vOwn - 1 ? Math.min(6, this.heldT + dt) : Math.max(0, this.heldT - dt * 0.3);
       if (packTrack(tr)) vt = Math.min(vt, this.pathV(fol, fol2));
       // tor drogowy: w strefie hamowania i w łuku auto, które jest z tyłu „na zakładkę”, odpuszcza i chowa się za rywala
       const y = this.yieldTo;
-      if (y && (vt < u - 0.5 || tr.inTurn(c.s) || tr.inTurn(c.s + u * 1.5))) {
+      // (szybki przechylony łuk — banking Daytony — się nie liczy: tam jedzie się obok siebie z gazem w podłodze jak na owalu)
+      if (y && (vt < u - 0.5 || slowTurn(race, c.s) || slowTurn(race, c.s + u * 1.5))) {
         vt = Math.min(vt, y.speed - 3);
       }
       let [th, br] = this.pedals(vt);
@@ -1715,7 +1868,7 @@
       if (p.ph === 'in') {
         const toIn = tr.ds(c.s, P.inS);
         // przed wjazdem: linia wyścigowa, a na ostatnich metrach dolny pas toru (nie apron — w przechylonym łuku przy pełnej prędkości auto by go nie utrzymało)
-        if (!onRoad) { dT = toIn > Math.max(tr.kind === 'road' ? 170 : 220, c.u * 6.5) ? this.lineD(c.s + 15) : sd * (tr.halfW - 1.4); rate = 3.5; }
+        if (!onRoad) { dT = toIn > (tr.kind === 'road' ? clamp(c.u * 6.5, 170, 300) : Math.max(220, c.u * 6.5)) ? this.lineD(c.s + 15) : sd * (tr.halfW - 1.4); rate = 3.5; }
         else dT = sd * (toBox < Math.min(28, spacing * 0.85) ? P.boxD : P.driveD);
         // hamowanie do limitera dopiero poza nawierzchnią wyścigową — nie w środku pociągu (chyba że zabrakłoby drogi)
         const toLine = tr.ds(c.s, P.lineA), lim2 = P.limit * P.limit, need = (c.u * c.u - lim2) / 19;
@@ -1758,7 +1911,12 @@
       if (p.stuck < 6) for (const o of race.cars) {
         if (o === c || o.status === 'out') continue;
         const g = tr.ds(c.s, o.s) - CAR.length;
-        if (g > -CAR.length + 1 && g < 90 && Math.abs(o.d - c.d) < 2.4) vt = Math.min(vt, g > 4 ? Math.sqrt(o.speed * o.speed + 2 * 6 * (g - 4)) : o.speed * 0.5);
+        if (g > -CAR.length + 1 && g < 90 && Math.abs(o.d - c.d) < 2.4) {
+          // w alei auto z przodu samo hamuje do limitera: licz jego prędkość za chwilę, nie teraz (inaczej kolejka zjeżdżająca razem wpadała na siebie);
+          // na torze zostaje łagodniej — mocne hamowanie w przechylonym łuku obraca auto
+          const lane = onRoad && c.d * sd > tr.halfW, vo = lane ? Math.max(0, o.speed + Math.min(0, o.axf) * 0.7) : o.speed;
+          vt = Math.min(vt, g > 4 ? Math.sqrt(vo * vo + 2 * (lane ? 5 : 6) * (g - 4)) : vo * 0.5);
+        }
         if (Math.abs(g + CAR.length) < CAR.length + 2.5 && (o.d - c.d) * (dT - c.d) > 0 && Math.abs(o.d - c.d) < 3.2 && Math.abs(dT - c.d) > 0.5) side = true;
       }
       this.lane = dT;
@@ -1838,5 +1996,5 @@
   function latV(tr, c) { const f = tr.frame(c.s); return c.vx * f.nx + c.vy * f.ny; }
   function angDiff(a, b) { let d = a - b; while (d > PI) d -= 2 * PI; while (d < -PI) d += 2 * PI; return d; }
 
-  return { TRACKS, ROSTER, Track, PathTrack, makeTrack, Race, Car, Driver, CAR, SUB, cornerSpeed, PEAK_SLIP, clamp, lerp, mod, angDiff, shuffle };
+  return { TRACKS, ROSTER, EDGE, Track, PathTrack, makeTrack, Race, Car, Driver, CAR, SUB, cornerSpeed, PEAK_SLIP, clamp, lerp, mod, angDiff, shuffle };
 });
