@@ -1159,6 +1159,7 @@
       if (this.opt.damage === 'full') {
         D.flatF = D.flatR = false; D.wearF = 0; D.toe *= 0.2; D.temp = Math.min(D.temp, 105);
         for (const z of ['front', 'rear', 'left', 'right']) D[z] *= 0.35;
+        D.engine = Math.max(0, D.engine - 0.03);        // silnik tylko doraźnie: +3 punkty procentowe sprawności na postój
         D.health = 1 - clamp((D.front + D.rear + D.left + D.right) / 3, 0, 1);
       } else if (this.opt.damage === 'simple') D.health += (1 - D.health) * 0.7;
       this.effects(c);
